@@ -1,0 +1,59 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // True only before the owner runs first-time initialization in /admin.
+    function storeUninitialized() {
+      return !exists(/databases/$(database)/documents/store/config);
+    }
+
+    match /admins/{uid} {
+      allow read: if isSignedIn() && request.auth.uid == uid;
+      allow create: if isSignedIn() && request.auth.uid == uid && storeUninitialized();
+      allow update, delete: if false;
+    }
+
+    match /store/config {
+      allow read: if true;
+      allow create: if isAdmin() || (isSignedIn() && storeUninitialized());
+      allow update, delete: if isAdmin();
+    }
+
+    match /store/private {
+      allow read, update, delete: if isAdmin();
+      allow create: if isAdmin() || (isSignedIn() && storeUninitialized());
+    }
+
+    match /products/{productId} {
+      allow read: if resource.data.status == 'active' || isAdmin();
+      allow create: if isAdmin() || (isSignedIn() && storeUninitialized());
+      allow delete: if isAdmin();
+      // Visitors can only decrement variant stock during checkout transactions;
+      // prices, names, status, and all other fields remain admin-only.
+      allow update: if isAdmin()
+        || (resource.data.status == 'active'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['variants']));
+    }
+
+    match /orders/{reference} {
+      allow create: if request.resource.data.reference == reference
+        && request.resource.data.status == 'pending'
+        && request.resource.data.paymentStatus == 'unpaid'
+        && request.resource.data.items is list
+        && request.resource.data.items.size() >= 1
+        && request.resource.data.items.size() <= 25
+        && request.resource.data.total is number
+        && request.resource.data.total >= 0;
+      allow read, update, delete: if isAdmin();
+    }
+  }
+}
